@@ -66,6 +66,7 @@ import {
   persistedSecretPathForms,
   propagateCopies,
   referencedMarkedPaths,
+  sentMarkedPaths,
   referencesPersistedSecrets,
   structuredTargetPaths,
 } from "./core/file-markers.ts";
@@ -226,21 +227,33 @@ type GrantOutcome = "once" | "session" | "save" | "decline";
 
 /** The approval prompt for a refused-but-asked violation. `sessionLabel`
  *  and `saveLabel` are null when the situation cannot be granted (a
- *  detection gap has no known destination or tool to trust). Cancel and
- *  any missing UI close as a decline — fail closed. */
+ *  detection gap has no known destination or tool to trust). `detail`
+ *  says what is going where — `ui.select` has no message line, so it is
+ *  shown as a notice right before the dialog; a prompt that only names
+ *  the rule cannot be decided. Cancel and any missing UI close as a
+ *  decline — fail closed. */
 async function askGrant(
   ui: ExtensionContext["ui"],
   title: string,
   sessionLabel: string | null,
   saveLabel: string | null,
+  detail: string,
 ): Promise<GrantOutcome> {
   if (!ui) return "decline";
+  if (detail) ui.notify(`pi-data-masking approval — ${detail}`, "warning");
   const options: Array<{ label: string; outcome: GrantOutcome }> = [{ label: "Allow once", outcome: "once" }];
   if (sessionLabel) options.push({ label: sessionLabel, outcome: "session" });
   if (saveLabel) options.push({ label: saveLabel, outcome: "save" });
   options.push({ label: "Block", outcome: "decline" });
   const choice = await ui.select(title, options.map((o) => o.label));
   return options.find((o) => o.label === choice)?.outcome ?? "decline";
+}
+
+/** One line, bounded form of a command for prompts and notices. */
+function commandSummary(command: string): string {
+  const flat = command.replace(/\s+/g, " ").trim();
+  if (!flat) return "(not a shell command)";
+  return flat.length > 200 ? `${flat.slice(0, 200)}…` : flat;
 }
 
 /** Built-in persisted-secrets pseudo-rule: guards the pi sessions directory
@@ -1328,7 +1341,12 @@ export default async function (pi: ExtensionAPI) {
     // ask the user under permissive; the detection-gap form (signature, no
     // verifiable destination) blocks under strict and warns under
     // semi-strict/permissive.
-    const markedRefs = referencedMarkedPaths(fileMarkers, event.input, cwd);
+    const markedRefsAll = referencedMarkedPaths(fileMarkers, event.input, cwd);
+    // Shell calls narrow to what the command is actually *sending*: the
+    // statement that names a marked file must itself carry the outbound
+    // action (`git add f && git push`, `cat f | curl …`). A read in an
+    // independent statement (`git push … ; wc -l f`) is not a send.
+    const markedRefs = command === "" ? markedRefsAll : sentMarkedPaths(command, markedRefsAll);
     const referencedRuleIds = new Set(markedRefs.flatMap((ref) => ref.ruleIds));
     // Persisted secret stores (sessions transcripts, the config file) hold
     // every protected value in plaintext no matter how rules are scoped; a
@@ -1349,9 +1367,14 @@ export default async function (pi: ExtensionAPI) {
         referencedRuleIds.add(ruleId);
       }
     }
-    if (referencedRuleIds.size > 0 || persistedSecretsRef) {
+    // The consumer signal watches every marked path the command hands to
+    // an opaque process — sent or not — so its scopes come from the
+    // un-narrowed references; the egress decision below uses the narrowed set.
+    const anyMarkedRuleIds = new Set(referencedRuleIds);
+    for (const ref of markedRefsAll) for (const ruleId of ref.ruleIds) anyMarkedRuleIds.add(ruleId);
+    if (anyMarkedRuleIds.size > 0 || persistedSecretsRef) {
       const markedScopes = new Map<string, EffectiveScope>();
-      for (const ruleId of referencedRuleIds) {
+      for (const ruleId of anyMarkedRuleIds) {
         const scope = scopes.get(ruleId);
         if (scope) {
           // Every scoped rule is governed (mode applies unconditionally);
@@ -1395,7 +1418,7 @@ export default async function (pi: ExtensionAPI) {
           if (ruleId === HISTORY_RULE_ID) continue; // no marker-chain consumer signal for the vault
           const ruleName =
             config.configuredRules.find((c) => c.rule.id === ruleId)?.rule.name?.trim() || ruleId;
-          const paths = markedRefs.map((r) => r.path).join(", ");
+          const paths = markedRefsAll.map((r) => r.path).join(", ");
           recordAudit({
             at: Date.now(),
             kind: "warning",
@@ -1471,11 +1494,15 @@ export default async function (pi: ExtensionAPI) {
           // ruleName goes into the dialog title — ui.select has no separate
           // message line, so the title is the only place the user can see
           // which rule is asking.
+          const source = v.ruleId === HISTORY_RULE_ID
+            ? `the Session history store (${persistedSecretForms.filter((form) => command.includes(form) || markedRefs.some((r) => form.includes(r.path))).slice(0, 2).join(", ") || "session transcripts / masking config"})`
+            : `${paths} (holds a value of "${v.ruleName}")`;
           let outcome = await askGrant(
             ctx.ui,
             `pi-data-masking: "${v.ruleName}" out-of-scope egress (approval requested)`,
             v.offending.length > 0 ? `Allow ${hostList} for this session` : null,
             v.offending.length > 0 ? `Add ${hostList} to the rule and save` : null,
+            `sending ${source}\n  → ${v.offending.length > 0 ? `${hostList} (not in the allowed destinations)` : "a destination that cannot be verified"}\n  command: ${commandSummary(command)}`,
           );
           if (outcome === "session" || outcome === "save") {
             for (const host of v.offending) sessionGrants.add(`${v.ruleId}:${host}`);
@@ -1662,6 +1689,9 @@ export default async function (pi: ExtensionAPI) {
             ? `Add "${v.offending.join(", ")}" to the rule and save`
             : `Add ${hostList} to the rule and save`
           : null,
+        v.reason === "tool"
+          ? `tool "${event.toolName}" is not allowed for this value\n  command: ${commandSummary(command)}`
+          : `a value of "${v.ruleName}" in this ${event.toolName} call\n  → ${v.offending.length > 0 ? `${hostList} (${v.reason === "destination" ? "not in the allowed destinations" : "cannot be verified"})` : "a destination that cannot be verified"}\n  command: ${commandSummary(command)}`,
       );
       if (outcome === "session" || outcome === "save") {
         if (v.reason === "tool") {

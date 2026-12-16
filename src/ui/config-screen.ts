@@ -597,7 +597,7 @@ export async function openMaskingConfig(bridge: MaskingUIBridge, ctx: ExtensionC
             `Guards: ~/.pi/agent/sessions · masking.config.json`,
             `Outbound: ${outbound}`,
             `Scope mode: ${vaultOptions.mode}`,
-            `Refusals: block (the vault never prompts)`,
+            `On refusal: ${vaultOptions.onRefuse}`,
           ];
         };
         if (screenRules.length === 0) {

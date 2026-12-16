@@ -172,7 +172,7 @@ test("referencesPersistedSecrets: shell read-intent narrowing", async () => {
   // Unit split sanity: pipes join, separators split.
   assert.deepEqual(
     shellEgressUnits("a | b | c; d && e\nf"),
-    ["a | b | c", "d", "e", "f"],
+    ["a | b | c", "d && e", "f"],
   );
 });
 
