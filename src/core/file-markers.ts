@@ -15,7 +15,8 @@
 
 import { homedir } from "node:os";
 import { isAbsolute, resolve } from "node:path";
-import { hasInlineNetworkCode } from "./network-signature.ts";
+import { hasInlineNetworkCode, SIGNATURES, SUBCOMMAND_SIGNATURES } from "./network-signature.ts";
+import { GIT_REMOTE_SUBCOMMANDS } from "./git-remote.ts";
 
 /** Expand `~` and resolve relative paths against `cwd`. Lexical only — no
  *  filesystem access, so non-existent future paths normalize fine. */
@@ -133,6 +134,23 @@ export function referencedMarkedPaths(
  *  bare config filename catches any copy of the config by its name. Directory
  *  forms matter as much as file forms: `curl -T <config-dir>/*.json` names no
  *  file and must still be governed. */
+/** True when `text` mentions `form` at a path boundary. A bare substring
+ *  match let `.pi/pi-data-masking` hit `/x/.pi/pi-data-masking-backup` — a
+ *  directory form must sit at a real path boundary (start, `~`, `/`, or
+ *  whitespace/quote/separator prefix). File forms keep plain substring
+ *  semantics (their names are distinctive enough). */
+function formMentioned(text: string, form: string): boolean {
+  if (!text.includes(form)) return false;
+  if (!form.endsWith("/") && !form.startsWith(".") && !form.startsWith("/")) return true;
+  let index = text.indexOf(form);
+  while (index !== -1) {
+    const before = index === 0 ? "" : text[index - 1]!;
+    if (before === "" || before === "/" || before === "~" || /\s|['"`;|&>]/.test(before)) return true;
+    index = text.indexOf(form, index + 1);
+  }
+  return false;
+}
+
 export function persistedSecretPathForms(sessionsDir: string, configPath: string): string[] {
   const configDir = configPath.slice(0, Math.max(configPath.lastIndexOf("/"), 0));
   return [
@@ -248,9 +266,10 @@ export function referencesPersistedSecrets(
   const isShell = command !== "";
   const texts: string[] = [];
   for (const value of stringsIn(input)) texts.push(value);
-  // Non-shell: historical whole-input behavior.
+  // Non-shell: historical whole-input behavior (a mention anywhere in the
+  // record governs; dot-collapsed lines included).
   if (!isShell) {
-    return texts.some((text) => vaultMention(text, forms));
+    return texts.some((text) => vaultMentionIn(text, forms));
   }
   // Shell: per-unit. A unit is governed when it names a vault path AND
   // carries an outbound action of its own (signature, or an extracted
@@ -261,7 +280,7 @@ export function referencesPersistedSecrets(
   // (`CFG=…masking.config.json; curl -d @$CFG …`) flows into later units
   // through that variable, so any outbound unit referencing a tainted name
   // stays governed.
-  return egressBearingStatements(command, (statement) => forms.some((form) => statement.includes(form))).length > 0;
+  return egressBearingStatements(command, (statement) => forms.some((form) => formMentioned(statement, form))).length > 0;
 }
 
 /** Marked paths a shell command is actually *sending*: a path counts only
@@ -283,6 +302,15 @@ export function sentMarkedPaths(
     for (const path of paths) if (statement.includes(path)) sent.add(path);
   }
   return refs.filter((ref) => sent.has(ref.path));
+}
+
+function vaultMentionIn(text: string, forms: string[]): boolean {
+  if (forms.some((form) => formMentioned(text, form))) return true;
+  if (text.includes("/..") || text.includes("/.")) {
+    const collapsed = text.split("\n").map(collapseDotSegments).join("\n");
+    return forms.some((form) => formMentioned(collapsed, form));
+  }
+  return false;
 }
 
 /** Statements of the command that send something the `mention` predicate
@@ -335,17 +363,6 @@ function varReferenced(unit: string, name: string): boolean {
   ).test(unit);
 }
 
-/** Vault-path mention anywhere in a text (whole-input form, kept for
- *  non-shell tools and the write-like target checks). */
-function vaultMention(text: string, forms: string[]): boolean {
-  if (forms.some((form) => text.includes(form))) return true;
-  if (text.includes("/..") || text.includes("/.")) {
-    const collapsed = text.split("\n").map(collapseDotSegments).join("\n");
-    return forms.some((form) => collapsed.includes(form));
-  }
-  return false;
-}
-
 /** True when the shell segment runs an outbound-capable tool at command
  *  position, hides its head behind eval/`$VAR`, or carries an inline
  *  network payload, or names a URL/destination-shaped token as a curl-like
@@ -355,30 +372,51 @@ function vaultMention(text: string, forms: string[]): boolean {
  *  unmarked — a unit without outbound action is a read, and a read has
  *  nothing for the gate to decide. */
 function unitHasOutboundAction(unit: string): boolean {
-  // Command-position heads: reuses the shared tokenizer's semantics by
-  // checking the first word of each pipe stage / subshell-ish fragment.
-  // Cheap conservative scan: split on pipe stages, take first tokens.
+  // What counts as an outbound action comes from ONE authoritative
+  // definition: network-signature's lists (this used to be a second,
+  // drifting copy — local `openssl enc` was misjudged as outbound here
+  // while hasNetworkSignature special-cases `s_client` only).
   for (const stage of unit.split(/\|\|?|&/)) {
     const tokens = stage.trim().split(/\s+/).filter(Boolean);
-    // Strip wrapper prefixes and env assignments.
+    // Strip wrapper prefixes and env assignments (same rule as
+    // network-signature's commandHeads unwrapping).
     let i = 0;
     while (i < tokens.length && (/^(sudo|doas|nohup|timeout|env|nice)$/.test(tokens[i]!.toLowerCase()) || /^[A-Za-z_][A-Za-z0-9_]*=/.test(tokens[i]!))) i++;
     const head = (tokens[i] ?? "").slice(Math.max(0, (tokens[i] ?? "").lastIndexOf("/") + 1)).toLowerCase();
     if (!head) continue;
-    if (OUTBOUND_HEADS.has(head)) return true;
+    // openssl is multi-purpose: only its TLS client subcommand is an
+    // outbound signature (same rule as hasNetworkSignature), not local
+    // crypto (`openssl enc`).
+    if (head === "openssl") {
+      if ((tokens[i + 1] ?? "").toLowerCase() === "s_client") return true;
+    } else if (SIGNATURES.has(head)) {
+      return true;
+    }
     // Multi-word signatures at command position (git push, npm publish, …).
     // Global flags are transparent (`git -C <dir> push`): the subcommand is
     // the first non-flag token after the head — same rule as
-    // network-signature's gitSubcommand. For git, the subcommand may also
-    // sit after another flag value, so scan forward.
-    if (SUBCOMMAND_HEADS.has(head)) {
-      const allowed = SUBCOMMAND_HEADS.get(head) as Set<string>;
+    // network-signature's gitSubcommand.
+    if (head === "git") {
+      // git has its own subcommand table (network-signature uses
+      // gitSubcommand + GIT_REMOTE_SUBCOMMANDS): skip -C/-c with values
+      // and other flags, then match the first bare token.
       for (let j = i + 1; j < tokens.length; j++) {
         const tok = tokens[j]!.toLowerCase();
-        if (tok === "-c" && tokens[j + 1]) { j++; continue; }
+        if ((tok === "-c" || tok === "-C") && tokens[j + 1]) { j++; continue; }
         if (tok.startsWith("-")) continue;
-        if (allowed.has(tok)) return true;
+        if (GIT_REMOTE_SUBCOMMANDS.has(tok)) return true;
         break;
+      }
+    } else {
+      const subs = SUBCOMMAND_SIGNATURES.filter(([w]) => w === head);
+      if (subs.length > 0) {
+        for (let j = i + 1; j < tokens.length; j++) {
+          const tok = tokens[j]!.toLowerCase();
+          if (tok === "-c" && tokens[j + 1]) { j++; continue; }
+          if (tok.startsWith("-")) continue;
+          if (subs.some(([, sub]) => sub === tok)) return true;
+          break;
+        }
       }
     }
     // eval / variable heads: the real command is not observable.
@@ -389,31 +427,12 @@ function unitHasOutboundAction(unit: string): boolean {
     // non-git stage means a send (or a fetch) with a literal URL — counts
     // as outbound intent for the gate even without a signature head
     // (e.g. `xargs curl` behind a variable). file:// is local.
-    if (!OUTBOUND_HEADS.has(head) && /[a-z][a-z0-9+.-]*:\/\//i.test(stage) && !/^file:\/\//i.test(stage) && !/\bgit\s+(-C\s+\S+\s+)?(push|fetch|pull|clone|ls-remote)\b/.test(stage)) {
+    if (!SIGNATURES.has(head) && /[a-z][a-z0-9+.-]*:\/\//i.test(stage) && !/^file:\/\//i.test(stage) && !/\bgit\s+(-C\s+\S+\s+)?(push|fetch|pull|clone|ls-remote)\b/.test(stage)) {
       return true;
     }
   }
   return false;
 }
-
-const OUTBOUND_HEADS = new Set([
-  "curl", "wget", "wget2", "nc", "ncat", "netcat", "ssh", "scp", "sftp",
-  "ftp", "ftps", "telnet", "rsync", "fetch", "http", "https", "dig",
-  "nslookup", "host", "resolvectl", "invoke-webrequest", "iwr",
-  "invoke-restmethod", "irm", "socat", "tftp", "bitsadmin",
-  "start-bitstransfer", "gh", "openssl",
-]);
-
-const SUBCOMMAND_HEADS = new Map<string, Set<string>>([
-  ["npm", new Set(["publish"])],
-  ["pnpm", new Set(["publish"])],
-  ["yarn", new Set(["publish"])],
-  ["twine", new Set(["upload"])],
-  ["cargo", new Set(["publish"])],
-  ["getent", new Set(["hosts"])],
-  ["certutil", new Set(["-urlcache"])],
-  ["git", new Set(["push", "fetch", "pull", "clone", "ls-remote"])],
-]);
 
 /** Structured path arguments of write-like tools (`write`/`edit` put the
  *  target under `path`; bash/powershell redirect targets are extracted so a

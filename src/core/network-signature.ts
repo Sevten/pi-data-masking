@@ -17,7 +17,7 @@
 
 import { GIT_REMOTE_SUBCOMMANDS } from "./git-remote.ts";
 
-const SIGNATURES = new Set([
+export const SIGNATURES = new Set([
   "curl",
   "wget",
   "wget2",
@@ -66,7 +66,7 @@ const SIGNATURES = new Set([
  *  `npm install`; `getent hosts`, not `getent passwd`; `certutil
  *  -urlcache`, not `certutil -decode`). Matched as word followed by
  *  subcommand in the flattened command-word list. */
-const SUBCOMMAND_SIGNATURES: ReadonlyArray<readonly [string, string]> = [
+export const SUBCOMMAND_SIGNATURES: ReadonlyArray<readonly [string, string]> = [
   ["npm", "publish"],
   ["pnpm", "publish"],
   ["yarn", "publish"],

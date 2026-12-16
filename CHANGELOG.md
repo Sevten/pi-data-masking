@@ -11,6 +11,8 @@
 
 ### Fixed
 
+- Directory forms of the Session history paths anchor at path boundaries, so a sibling directory with a longer name (`~/.pi/pi-data-masking-backup`) no longer trips the vault; the vault directory itself is unchanged.
+- Local `openssl enc` no longer counts as an outbound action when judging whether a statement sends a protected file (the statement-level copy of the outbound-tool lists drifted from `hasNetworkSignature`, which special-cases `openssl s_client`); the lists are now shared, so they cannot drift apart again.
 - A composite shell command no longer raises an egress approval when the statement naming a protected file is a local read and the outbound action sits in an independent statement (`git push … ; ls ~/.pi/agent/sessions`, `git push … ; wc -l <marked file>`). A file counts as being sent only when the same shell statement carries the outbound action; pipeline and `&&` stages stay one statement, and variables assigned a protected path stay tracked. `git add <file> && git push` and `tar … | curl …` are unaffected.
 ## [0.10.1] - 2026-10-24
 
