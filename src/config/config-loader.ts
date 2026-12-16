@@ -82,9 +82,11 @@ export interface PersistedSecretsScope {
    *  options.trustedDestinations does NOT widen it: a trusted host may
    *  receive one value, not the whole vault. */
   destinations?: string[];
-  /** What happens on a confirmed violation (default "block"; "ask" enables
-   *  the four-choice approval dialog and session/save grants). */
-  onRefuse: RefuseAction;
+  /** What happens on a confirmed violation. Always "block": the vault never
+   *  prompts — a path-mention prompt trained reflexive "Allow once" clicks
+   *  and can hang an unattended agent indefinitely (2026-12-10 incident).
+   *  A configured "ask" is normalized to "block" at load, with a warning. */
+  onRefuse: "block";
 }
 
 export const DEFAULT_PERSISTED_SECRETS: PersistedSecretsScope = {
@@ -356,8 +358,9 @@ function sanitizePersistedSecrets(
     else warnings.push("options.persistedSecrets.mode must be \"strict\", \"semi-strict\", or \"permissive\"; the default (\"strict\") was kept");
   }
   if (obj.onRefuse !== undefined) {
-    if (obj.onRefuse === "block" || obj.onRefuse === "ask") next.onRefuse = obj.onRefuse;
-    else warnings.push("options.persistedSecrets.onRefuse must be \"block\" or \"ask\"; the default (\"block\") was kept");
+    if (obj.onRefuse === "block") next.onRefuse = "block";
+    else if (obj.onRefuse === "ask") warnings.push("options.persistedSecrets.onRefuse: \"ask\" is no longer supported for the Session history vault and was replaced by \"block\" — the vault never prompts; list a destination instead");
+    else warnings.push("options.persistedSecrets.onRefuse must be \"block\" (the vault never prompts); \"block\" was kept");
   }
   if (obj.destinations !== undefined) {
     if (Array.isArray(obj.destinations)) {

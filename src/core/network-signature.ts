@@ -287,7 +287,7 @@ function commandWords(command: string): string[] {
 
 /** True when the command text carries an interpreter/awk inline payload
  *  with network features (quote-aware scan, see INLINE_SCAN). */
-function hasInlineNetworkCode(command: string): boolean {
+export function hasInlineNetworkCode(command: string): boolean {
   for (const match of command.matchAll(INLINE_SCAN)) {
     const payload = match[1] ?? match[2] ?? "";
     if (NETWORK_FEATURE.test(payload)) return true;

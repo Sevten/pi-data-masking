@@ -1333,8 +1333,13 @@ export default async function (pi: ExtensionAPI) {
     // Persisted secret stores (sessions transcripts, the config file) hold
     // every protected value in plaintext no matter how rules are scoped; a
     // referencing command is governed by the built-in vault pseudo-rule.
+    // Shell calls narrow to egress-bearing references: the segment that
+    // names a vault path must itself run an outbound action — a local
+    // `ls/wc` over session files in one segment of a composite command no
+    // longer drags the whole call into the vault gate (see
+    // referencesPersistedSecrets for the unit split).
     const persistedSecretsRef = config.enabled && config.options.persistedSecrets.enabled
-      && referencesPersistedSecrets(event.input, persistedSecretForms);
+      && referencesPersistedSecrets(event.input, persistedSecretForms, command);
     if (persistedSecretsRef) referencedRuleIds.add(HISTORY_RULE_ID);
     // $NAME references govern like marked paths: the real value lives in
     // the environment, so a referencing command with egress intent gets

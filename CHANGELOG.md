@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- **Session history vault never prompts.** Its refusals are always blocks; a configured `onRefuse: "ask"` is normalized to `block` at load with a warning, and the On refusal row is gone from the vault editor. A path-mention prompt trained reflexive "Allow once" clicks and could hold an unattended agent for hours waiting for a keypress. To let a destination receive these files, list it in the vault's destinations.
+
+### Fixed
+
+- A composite shell command no longer hits the Session history vault when the segment naming a session or config path is a local read and the outbound action sits in an independent segment (`git push … ; ls ~/.pi/agent/sessions`). The segment that names the vault must itself carry the outbound action; pipeline stages and variables tainted by a vault path still count.
 ## [0.10.1] - 2026-10-24
 
 ### Fixed

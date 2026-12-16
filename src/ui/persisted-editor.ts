@@ -22,7 +22,6 @@ import {
   type ConfigScope,
   type PersistedSecretsScope,
   type ScopeMode,
-  type RefuseAction,
 } from "../config/config-loader.ts";
 import {
   MASKING_SCREEN_OPTIONS,
@@ -34,7 +33,6 @@ import {
 import { saveConfigOptionsUI, valueWithCursor } from "./rule-editor.ts";
 
 const MODES: ScopeMode[] = ["strict", "semi-strict", "permissive"];
-const REFUSALS: RefuseAction[] = ["block", "ask"];
 const LABEL_WIDTH = 14;
 
 function cycle<T>(values: T[], current: T, direction: 1 | -1): T {
@@ -62,7 +60,7 @@ export async function openPersistedSecretsEditor(
   let stashedDestinations: string[] = [];
   // Field rows depend on the Outbound choice: 0 Outbound · 1 Destinations
   // (only when Listed only) · 2 Scope mode · 3 On refusal.
-  const fieldCount = () => (outbound === "listed" ? 4 : 3);
+  const fieldCount = () => (outbound === "listed" ? 3 : 2);
   const DEST_FIELD = () => (outbound === "listed" ? 1 : -1);
   let selectedField = 0;
   let exiting = false;
@@ -126,8 +124,9 @@ export async function openPersistedSecretsEditor(
 
     async function finish(): Promise<void> {
       const payloadDestinations = destinationsPayload();
+      // onRefuse is not editable: the vault never prompts (a prompt for a
+      // path mention trained reflexive "Allow once" clicks — 2026-12-10).
       const changed = draft.mode !== original.mode
-        || draft.onRefuse !== original.onRefuse
         || !sameDestinations(payloadDestinations, original.destinations);
       if (!changed) {
         done(false);
@@ -173,9 +172,6 @@ export async function openPersistedSecretsEditor(
       refresh();
     }
 
-    /** Rule-editor semantics: changing the mode re-presets On refusal. */
-    const presetRefusal = (mode: ScopeMode): RefuseAction => (mode === "permissive" ? "ask" : "block");
-
     function cycleField(direction: 1 | -1): void {
       if (selectedField === 0) {
         setOutbound(cycle(OUTBOUND_CYCLE, outbound, direction));
@@ -185,14 +181,8 @@ export async function openPersistedSecretsEditor(
         // An editor field: keys go to the editor, not a cycler.
         return;
       }
-      if (selectedField === fieldCount() - 2) {
-        draft.mode = cycle(MODES, draft.mode, direction);
-        draft.onRefuse = presetRefusal(draft.mode);
-        message = `Staged · mode ${draft.mode} · on refusal ${draft.onRefuse}`;
-      } else {
-        draft.onRefuse = cycle(REFUSALS, draft.onRefuse, direction);
-        message = `Staged · on refusal ${draft.onRefuse}`;
-      }
+      draft.mode = cycle(MODES, draft.mode, direction);
+      message = `Staged · mode ${draft.mode} · refusals block`;
       refresh();
     }
 
@@ -228,7 +218,7 @@ export async function openPersistedSecretsEditor(
           typed.trim().length > 0 ? "plain" : "dim",
           "Destinations these files may be sent to, comma-separated: domains (suffix match — archive.internal covers logs.archive.internal), IP literals, wildcards (*.internal.acme.com, 10.0.*)");
       }
-      if (index === fieldCount() - 2) {
+      if (index === fieldCount() - 1) {
         const modeLabel = draft.mode === "strict" ? "Strict" : draft.mode === "semi-strict" ? "Semi-strict" : "Permissive";
         return row("Scope mode", `‹ ${modeLabel} ›`, focused ? "focus" : "plain",
           "←/→ or Space switches how a send without a verifiable destination is judged · "
@@ -238,11 +228,7 @@ export async function openPersistedSecretsEditor(
               ? "Semi-strict: also allows local use — outbound still needs a verifiable destination"
               : "Permissive: also allows unverifiable outbound, with a warning"));
       }
-      return row("On refusal", `‹ ${draft.onRefuse === "block" ? "Block" : "Ask"} ›`, focused ? "focus" : "plain",
-        "←/→ or Space switches what happens when a check refuses · "
-        + (draft.onRefuse === "block"
-          ? "Block: the call is refused and the model is told why"
-          : "Ask: you decide — approve releases this call, decline blocks it"));
+      return null;
     };
 
     return {

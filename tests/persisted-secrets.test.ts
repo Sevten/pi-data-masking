@@ -39,11 +39,11 @@ test("persistedSecrets: a fully valid object round-trips", async () => {
   const dir = makeTmp();
   try {
     writeFileSync(globalConfigPath, JSON.stringify({
-      options: { persistedSecrets: { enabled: true, mode: "semi-strict", destinations: ["archive.corp", "10.0.*"], onRefuse: "ask" } },
+      options: { persistedSecrets: { enabled: true, mode: "semi-strict", destinations: ["archive.corp", "10.0.*"] } },
       rules: [],
     }));
     const { config, warnings } = await loadConfigFromPaths(globalConfigPath, join(dir, "missing.json"), KEY);
-    assert.deepEqual(vaultIn(config), { enabled: true, mode: "semi-strict", destinations: ["archive.corp", "10.0.*"], onRefuse: "ask" });
+    assert.deepEqual(vaultIn(config), { enabled: true, mode: "semi-strict", destinations: ["archive.corp", "10.0.*"], onRefuse: "block" });
     assert.equal(warnings.some((w) => w.includes("persistedSecrets")), false);
   } finally {
     rmSync(dir, { recursive: true, force: true });
@@ -86,6 +86,21 @@ test("persistedSecrets: invalid fields keep their defaults with warnings, valid 
     const badShape = await loadConfigFromPaths(globalConfigPath, join(dir, "missing.json"), KEY);
     assert.deepEqual(vaultIn(badShape.config), { enabled: true, mode: "strict", destinations: [], onRefuse: "block" });
     assert.ok(badShape.warnings.some((w) => w.includes("persistedSecrets must be an object")));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("persistedSecrets: onRefuse ask is normalized to block — the vault never prompts", async () => {
+  const dir = makeTmp();
+  try {
+    writeFileSync(globalConfigPath, JSON.stringify({
+      rules: [],
+      options: { persistedSecrets: { enabled: true, mode: "strict", destinations: [], onRefuse: "ask" } },
+    }));
+    const { config, warnings } = await loadConfigFromPaths(globalConfigPath, join(dir, "missing.json"), KEY);
+    assert.equal(vaultIn(config).onRefuse, "block", "ask is replaced, not honored");
+    assert.ok(warnings.some((w) => w.includes("persistedSecrets.onRefuse") && w.includes("never prompt")), warnings.join("\n"));
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
