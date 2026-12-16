@@ -2,18 +2,21 @@
 
 ## Unreleased
 
-### Changed
-
-- **Approval prompts say what is going where.** The egress approval dialog is preceded by a notice naming the file (or value) and the destination that triggered it, instead of only the rule name.
-- **Block reasons no longer coach the model around the block.** Every refusal states the facts (file or value, destination, rule), that the real values did not leave, and that the same command will be refused again — and stops there. Config-editing suggestions ("add the destination in /masking", "switch the rule to permissive") were model-facing text steering it to argue for a policy change; those decisions belong to the user, and a refusal reason is not the place to solicit them. The timeout wording no longer claims "the user declined" when nobody answered.
+### Added
 
 - **Approval prompts time out.** New global option `options.approvalTimeoutSec` (default 300, `0` waits forever): an unanswered `ask` prompt is declined when it expires — the call is blocked, audited as `approval-timeout`, and the model is told nobody answered. A pending approval is also written to the session as a `pi-data-masking.approval.v1` entry, so other tooling can tell "waiting for the user" from "running".
+- **Approval prompts say what is going where.** The egress approval dialog is preceded by a notice naming the file (or value) and the destination that triggered it, instead of only the rule name.
+
+### Changed
+
+- Block reasons state the facts — file or value, destination, rule, that the real values did not leave — and that the same command will be refused again. Config-editing suggestions were removed: those decisions belong to the user, and a refusal reason is not the place to solicit them.
 
 ### Fixed
 
-- Directory forms of the Session history paths anchor at path boundaries, so a sibling directory with a longer name (`~/.pi/pi-data-masking-backup`) no longer trips the vault; the vault directory itself is unchanged.
-- Local `openssl enc` no longer counts as an outbound action when judging whether a statement sends a protected file (the statement-level copy of the outbound-tool lists drifted from `hasNetworkSignature`, which special-cases `openssl s_client`); the lists are now shared, so they cannot drift apart again.
 - A composite shell command no longer raises an egress approval when the statement naming a protected file is a local read and the outbound action sits in an independent statement (`git push … ; ls ~/.pi/agent/sessions`, `git push … ; wc -l <marked file>`). A file counts as being sent only when the same shell statement carries the outbound action; pipeline and `&&` stages stay one statement, and variables assigned a protected path stay tracked. `git add <file> && git push` and `tar … | curl …` are unaffected.
+- Local `openssl enc` no longer counts as an outbound action when judging whether a statement sends a protected file (the statement-level copy of the outbound-tool lists drifted from `hasNetworkSignature`); the lists are now shared.
+- Directory forms of the Session history paths anchor at path boundaries, so a sibling directory with a longer name (`~/.pi/pi-data-masking-backup`) no longer trips the vault.
+
 ## [0.10.1] - 2026-10-24
 
 ### Fixed
