@@ -50,6 +50,7 @@ function literalConfig(args: {
       systemPromptGuidance: false,
       disclosePlaceholders: false,
       persistHistory: true,
+      approvalTimeoutSec: 300,
       allowlist: [],
       persistedSecrets: { enabled: true, mode: "strict", destinations: [], onRefuse: "block" },
     },

@@ -35,6 +35,7 @@ export type AuditBasis =
   | "consumer"
   | "user-approved"
   | "user-declined"
+  | "approval-timeout"
   | "session-granted";
 
 export interface AuditEvent {
@@ -79,6 +80,7 @@ const BASES: readonly AuditBasis[] = [
   "consumer",
   "user-approved",
   "user-declined",
+  "approval-timeout",
   "session-granted",
 ];
 

@@ -59,6 +59,7 @@ function config(overrides: Partial<MaskingConfig> & {
       systemPromptGuidance: overrides.guidance ?? true,
       disclosePlaceholders: overrides.discloseGlobal ?? false,
       persistHistory: true,
+      approvalTimeoutSec: 300,
       allowlist: [],
       persistedSecrets: { enabled: true, mode: "strict", destinations: [], onRefuse: "block" },
     },

@@ -16,6 +16,8 @@ export function createEgressHarness(cwd: string) {
   const notifications: Notification[] = [];
   const selects: Array<{ title: string; question: string; options: string[] }> = [];
   let selectChoice: string | null = null;
+  /** When true, `select` never resolves — the "nobody at the terminal" case. */
+  let hangSelects = false;
   const entries: Array<{ type: string; data: unknown }> = [];
   const pi = {
     on(name: string, handler: (event: unknown, ctx: unknown) => Promise<unknown> | unknown) {
@@ -32,6 +34,7 @@ export function createEgressHarness(cwd: string) {
     setWidget() {},
     async select(title: string, options: string[]) {
       selects.push({ title, question: "", options });
+      if (hangSelects) return new Promise<undefined>(() => {});
       return selectChoice !== null && options.includes(selectChoice) ? selectChoice : undefined;
     },
     async input() { return undefined; },
@@ -47,6 +50,7 @@ export function createEgressHarness(cwd: string) {
       selects,
       entries,
       setSelectChoice: (choice: string | null) => { selectChoice = choice; },
+      setHangSelects: (hang: boolean) => { hangSelects = hang; },
       async emit(name: string, event: unknown): Promise<unknown> {
         let result: unknown;
         for (const handler of events.get(name) ?? []) {

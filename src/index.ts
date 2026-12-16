@@ -223,7 +223,13 @@ function latestInputsFromTranscript(
 // ─── Out-of-scope approval ─────────────────────────────────────────────
 
 /** Outcome of the out-of-scope approval prompt. */
-type GrantOutcome = "once" | "session" | "save" | "decline";
+type GrantOutcome = "once" | "session" | "save" | "decline" | "timeout";
+
+/** Entry written to the session while an approval prompt is open and
+ *  again once it closes, so supervision can tell "waiting for the user"
+ *  from "running" (the 2026-12-10 incident: a tab looked busy for 5h56m
+ *  while nobody could answer). */
+const APPROVAL_ENTRY = "pi-data-masking.approval.v1";
 
 /** The approval prompt for a refused-but-asked violation. `sessionLabel`
  *  and `saveLabel` are null when the situation cannot be granted (a
@@ -238,6 +244,7 @@ async function askGrant(
   sessionLabel: string | null,
   saveLabel: string | null,
   detail: string,
+  timeoutSec: number,
 ): Promise<GrantOutcome> {
   if (!ui) return "decline";
   if (detail) ui.notify(`pi-data-masking approval — ${detail}`, "warning");
@@ -245,8 +252,30 @@ async function askGrant(
   if (sessionLabel) options.push({ label: sessionLabel, outcome: "session" });
   if (saveLabel) options.push({ label: saveLabel, outcome: "save" });
   options.push({ label: "Block", outcome: "decline" });
-  const choice = await ui.select(title, options.map((o) => o.label));
-  return options.find((o) => o.label === choice)?.outcome ?? "decline";
+  // Unattended fail-closed: nobody at the terminal must not mean "hang
+  // forever while looking busy". After the timeout the prompt counts as a
+  // decline; a late answer is ignored.
+  const timed = timeoutSec > 0
+    ? `${title} · waits ${formatDuration(timeoutSec)} for an answer, then blocks`
+    : title;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<"timeout">((resolve) => {
+    if (timeoutSec <= 0) return;
+    timer = setTimeout(() => resolve("timeout"), timeoutSec * 1000);
+    timer.unref?.();
+  });
+  try {
+    const choice = await Promise.race([ui.select(timed, options.map((o) => o.label)), timeout]);
+    if (choice === "timeout") return "timeout";
+    return options.find((o) => o.label === choice)?.outcome ?? "decline";
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+function formatDuration(seconds: number): string {
+  if (seconds % 60 === 0) return `${seconds / 60} min`;
+  return `${seconds} s`;
 }
 
 /** One line, bounded form of a command for prompts and notices. */
@@ -263,6 +292,13 @@ export const HISTORY_RULE_ID = "session-history";
 export const HISTORY_RULE_NAME = "Session history";
 
 export default async function (pi: ExtensionAPI) {
+  function emitApproval(event: { state: "pending" | "answered" | "timeout"; ruleId: string; callId: string; ruleName?: string; tool?: string; destinations?: string[] }): void {
+    try {
+      pi.appendEntry(APPROVAL_ENTRY, { version: 1, at: Date.now(), ...event });
+    } catch {
+      // The entry is for supervision only; a failed write must not affect the decision.
+    }
+  }
   // Register stream-restoring provider wrappers eagerly — see stream-restore.ts.
   registerStreamRestoreProviders(pi);
 
@@ -270,7 +306,7 @@ export default async function (pi: ExtensionAPI) {
     enabled: false,
     rules: [],
     configuredRules: [],
-    options: { showStatusBar: true, systemPromptGuidance: false, disclosePlaceholders: false, persistHistory: true, allowlist: [], persistedSecrets: { ...DEFAULT_PERSISTED_SECRETS } },
+    options: { showStatusBar: true, systemPromptGuidance: false, disclosePlaceholders: false, persistHistory: true, approvalTimeoutSec: 300, allowlist: [], persistedSecrets: { ...DEFAULT_PERSISTED_SECRETS } },
   };
   let masker = new Masker([]);
   let stopWatching: (() => void) | null = null;
@@ -1497,13 +1533,17 @@ export default async function (pi: ExtensionAPI) {
           const source = v.ruleId === HISTORY_RULE_ID
             ? `the Session history store (${persistedSecretForms.filter((form) => command.includes(form) || markedRefs.some((r) => form.includes(r.path))).slice(0, 2).join(", ") || "session transcripts / masking config"})`
             : `${paths} (holds a value of "${v.ruleName}")`;
-          let outcome = await askGrant(
+          emitApproval({ state: "pending", ruleId: v.ruleId, ruleName: v.ruleName, tool: event.toolName, callId: event.toolCallId, destinations: v.offending });
+  let outcome = await askGrant(
             ctx.ui,
             `pi-data-masking: "${v.ruleName}" out-of-scope egress (approval requested)`,
             v.offending.length > 0 ? `Allow ${hostList} for this session` : null,
             v.offending.length > 0 ? `Add ${hostList} to the rule and save` : null,
             `sending ${source}\n  → ${v.offending.length > 0 ? `${hostList} (not in the allowed destinations)` : "a destination that cannot be verified"}\n  command: ${commandSummary(command)}`,
+            config.options.approvalTimeoutSec,
           );
+          emitApproval({ state: outcome === "timeout" ? "timeout" : "answered", ruleId: v.ruleId, callId: event.toolCallId });
+          if (outcome === "timeout") ctx.ui?.notify(`pi-data-masking: approval for "${v.ruleName}" timed out — the call was blocked`, "warning");
           if (outcome === "session" || outcome === "save") {
             for (const host of v.offending) sessionGrants.add(`${v.ruleId}:${host}`);
           }
@@ -1514,13 +1554,13 @@ export default async function (pi: ExtensionAPI) {
               outcome = "decline"; // fail closed: the rule was not updated
             }
           }
-          const allowed = outcome !== "decline";
+          const allowed = outcome !== "decline" && outcome !== "timeout";
           recordAudit({
             at: Date.now(),
             kind: allowed ? "restored" : "blocked",
             basis: allowed
               ? (outcome === "once" ? "user-approved" : "session-granted")
-              : "user-declined",
+              : outcome === "timeout" ? "approval-timeout" : "user-declined",
             ruleId: v.ruleId,
             ruleName: v.ruleName,
             tool: event.toolName,
@@ -1531,8 +1571,7 @@ export default async function (pi: ExtensionAPI) {
           if (!allowed) {
             return {
               block: true,
-              reason:
-                "Blocked by pi-data-masking: the user declined to send these files " +
+              reason: (outcome === "timeout" ? `Blocked by pi-data-masking: the approval prompt for these files got no answer within ${formatDuration(config.options.approvalTimeoutSec)}, so it was declined. ` : "Blocked by pi-data-masking: the user declined to send these files ") +
                 `(they contain values of "${v.ruleName}") ` +
                 (v.offending.length > 0
                   ? `to ${v.offending.join(", ")}, outside the rule's allowed destinations.`
@@ -1676,6 +1715,7 @@ export default async function (pi: ExtensionAPI) {
       // ruleName goes into the dialog title — ui.select has no separate
       // message line, so the title is the only place the user can see
       // which rule is asking.
+      emitApproval({ state: "pending", ruleId: v.ruleId, ruleName: v.ruleName, tool: event.toolName, callId: event.toolCallId, destinations: v.reason === "tool" ? [] : v.offending });
       let outcome = await askGrant(
         ctx.ui,
         `pi-data-masking: "${v.ruleName}" (${mode}) out-of-scope use (approval requested)`,
@@ -1692,7 +1732,9 @@ export default async function (pi: ExtensionAPI) {
         v.reason === "tool"
           ? `tool "${event.toolName}" is not allowed for this value\n  command: ${commandSummary(command)}`
           : `a value of "${v.ruleName}" in this ${event.toolName} call\n  → ${v.offending.length > 0 ? `${hostList} (${v.reason === "destination" ? "not in the allowed destinations" : "cannot be verified"})` : "a destination that cannot be verified"}\n  command: ${commandSummary(command)}`,
+        config.options.approvalTimeoutSec,
       );
+      emitApproval({ state: outcome === "timeout" ? "timeout" : "answered", ruleId: v.ruleId, callId: event.toolCallId });
       if (outcome === "session" || outcome === "save") {
         if (v.reason === "tool") {
           for (const toolName of v.offending) sessionGrants.add(`${v.ruleId}:tool:${toolName}`);
@@ -1710,11 +1752,11 @@ export default async function (pi: ExtensionAPI) {
           outcome = "decline"; // fail closed: the rule was not updated
         }
       }
-      const allowed = outcome !== "decline";
+      const allowed = outcome !== "decline" && outcome !== "timeout";
       recordAudit({
         at: Date.now(),
         kind: allowed ? "restored" : "blocked",
-        basis: allowed ? (outcome === "once" ? "user-approved" : "session-granted") : "user-declined",
+        basis: allowed ? (outcome === "once" ? "user-approved" : "session-granted") : outcome === "timeout" ? "approval-timeout" : "user-declined",
         ruleId: v.ruleId,
         ruleName: v.ruleName,
         tool: event.toolName,

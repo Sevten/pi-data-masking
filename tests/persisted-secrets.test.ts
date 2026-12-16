@@ -91,6 +91,29 @@ test("persistedSecrets: invalid fields keep their defaults with warnings, valid 
   }
 });
 
+test("approvalTimeoutSec: default, valid values, 0 = wait forever, invalid keeps the default", async () => {
+  const { loadConfigFromPaths, DEFAULT_APPROVAL_TIMEOUT_SEC } = await import("../src/config/config-loader.ts");
+  const dir = makeTmp();
+  try {
+    const load = async (value: unknown) => {
+      writeFileSync(globalConfigPath, JSON.stringify({ rules: [], options: { approvalTimeoutSec: value } }));
+      return loadConfigFromPaths(globalConfigPath, join(dir, "missing.json"), KEY);
+    };
+    assert.equal(vaultIn((await loadConfigFromPaths(join(dir, "missing.json"), join(dir, "missing2.json"), KEY)).config).enabled, true);
+    const dflt = await loadConfigFromPaths(globalConfigPath, join(dir, "missing.json"), KEY);
+    assert.equal(DEFAULT_APPROVAL_TIMEOUT_SEC, 300);
+    assert.equal((await load(45)).config.options.approvalTimeoutSec, 45);
+    assert.equal((await load(0)).config.options.approvalTimeoutSec, 0);
+    assert.equal((await load(12.7)).config.options.approvalTimeoutSec, 12);
+    const bad = await load(-5);
+    assert.equal(bad.config.options.approvalTimeoutSec, 300);
+    assert.ok(bad.warnings.some((w) => w.includes("approvalTimeoutSec")));
+    assert.equal((await load("60")).config.options.approvalTimeoutSec, 300, "a string is not a number of seconds");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("persistedSecrets: trustedDestinations never widens the vault allowlist", async () => {
   const dir = makeTmp();
   try {

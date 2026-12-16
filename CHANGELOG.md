@@ -6,6 +6,8 @@
 
 - **Approval prompts say what is going where.** The egress approval dialog is preceded by a notice naming the file (or value) and the destination that triggered it, instead of only the rule name.
 
+- **Approval prompts time out.** New global option `options.approvalTimeoutSec` (default 300, `0` waits forever): an unanswered `ask` prompt is declined when it expires — the call is blocked, audited as `approval-timeout`, and the model is told nobody answered. A pending approval is also written to the session as a `pi-data-masking.approval.v1` entry, so other tooling can tell "waiting for the user" from "running".
+
 ### Fixed
 
 - A composite shell command no longer raises an egress approval when the statement naming a protected file is a local read and the outbound action sits in an independent statement (`git push … ; ls ~/.pi/agent/sessions`, `git push … ; wc -l <marked file>`). A file counts as being sent only when the same shell statement carries the outbound action; pipeline and `&&` stages stay one statement, and variables assigned a protected path stay tracked. `git add <file> && git push` and `tar … | curl …` are unaffected.

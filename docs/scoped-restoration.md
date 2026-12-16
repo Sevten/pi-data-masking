@@ -119,6 +119,8 @@ With `onRefuse: "ask"`, a refused call pauses for your approval. The prompt name
 
 An unverifiable outbound call offers only *Allow once* and *Block*, since there is no known destination to trust.
 
+**An unanswered prompt does not wait forever.** After `options.approvalTimeoutSec` (global, default 300; `0` waits forever) the prompt counts as a decline: the call is blocked, the audit records `approval-timeout`, a notice says so, and the model is told that nobody answered — an unattended agent fails closed instead of looking busy for hours. While the prompt is open, and again when it closes, the extension writes a `pi-data-masking.approval.v1` entry to the session (`state: "pending"`, then `"answered"` or `"timeout"`) so supervision can tell *waiting for the user* from *running*.
+
 Blocked calls return the reason to the model (offending destination, rule name, and the way out), so it can adapt instead of retrying blindly. Notices for unverifiable restores appear at most once per turn.
 
 ## Audit trail

@@ -48,6 +48,11 @@ export interface MaskingOptions {
   /** Persist model-input history snapshots and the session key in the Pi
    *  session so /masking-history survives restart (default true). */
   persistHistory: boolean;
+  /** Seconds an approval prompt (`onRefuse: "ask"`) waits for an answer
+   *  before it is treated as a decline (default 300). An unattended agent
+   *  otherwise hangs on the dialog indefinitely while looking busy;
+   *  0 waits forever. Global-level. */
+  approvalTimeoutSec: number;
   /** Exact literal values that are never masked, regardless of which rule
    *  would otherwise match them (default []). Each entry carries its own
    *  case-sensitivity flag. Global and project lists merge by union,
@@ -86,6 +91,8 @@ export interface PersistedSecretsScope {
    *  the four-choice approval dialog and session/save grants). */
   onRefuse: RefuseAction;
 }
+
+export const DEFAULT_APPROVAL_TIMEOUT_SEC = 300;
 
 export const DEFAULT_PERSISTED_SECRETS: PersistedSecretsScope = {
   enabled: true,
@@ -326,6 +333,7 @@ function defaultConfig(): MaskingConfig {
       systemPromptGuidance: false,
       disclosePlaceholders: false,
       persistHistory: true,
+      approvalTimeoutSec: DEFAULT_APPROVAL_TIMEOUT_SEC,
       allowlist: [],
       persistedSecrets: { ...DEFAULT_PERSISTED_SECRETS },
     },
@@ -1131,6 +1139,18 @@ function buildLoadResult(
     (globalData?.options as Record<string, unknown> | undefined)?.allowlist,
     warnings,
   );
+
+  // Approval timeout: global only. A non-positive number means "wait
+  // forever"; anything invalid keeps the default.
+  const timeoutRaw = (globalData?.options as Record<string, unknown> | undefined)?.approvalTimeoutSec;
+  if (timeoutRaw !== undefined) {
+    if (typeof timeoutRaw === "number" && Number.isFinite(timeoutRaw) && timeoutRaw >= 0) {
+      config.options.approvalTimeoutSec = Math.floor(timeoutRaw);
+    } else {
+      config.options.approvalTimeoutSec = DEFAULT_APPROVAL_TIMEOUT_SEC;
+      warnings.push(`options.approvalTimeoutSec must be a non-negative number of seconds (0 = wait forever); the default (${DEFAULT_APPROVAL_TIMEOUT_SEC}) was kept`);
+    }
+  }
 
   // Trusted destinations: global entries only, same entry syntax as
   // restoreScope destinations; invalid entries are dropped with a warning.
