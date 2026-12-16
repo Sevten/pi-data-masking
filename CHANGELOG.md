@@ -5,6 +5,7 @@
 ### Changed
 
 - **Approval prompts say what is going where.** The egress approval dialog is preceded by a notice naming the file (or value) and the destination that triggered it, instead of only the rule name.
+- **Block reasons no longer coach the model around the block.** Every refusal states the facts (file or value, destination, rule), that the real values did not leave, and that the same command will be refused again — and stops there. Config-editing suggestions ("add the destination in /masking", "switch the rule to permissive") were model-facing text steering it to argue for a policy change; those decisions belong to the user, and a refusal reason is not the place to solicit them. The timeout wording no longer claims "the user declined" when nobody answered.
 
 - **Approval prompts time out.** New global option `options.approvalTimeoutSec` (default 300, `0` waits forever): an unanswered `ask` prompt is declined when it expires — the call is blocked, audited as `approval-timeout`, and the model is told nobody answered. A pending approval is also written to the session as a `pi-data-masking.approval.v1` entry, so other tooling can tell "waiting for the user" from "running".
 

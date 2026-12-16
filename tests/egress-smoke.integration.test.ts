@@ -49,7 +49,7 @@ test("smoke: strict blocks local use of a scoped value (use-not-copy)", async ()
     const result = (await harness.emit("tool_call", write)) as { block?: boolean; reason?: string } | undefined;
     assert.ok(result?.block === true, "local write must be blocked under strict");
     assert.ok((result.reason ?? "").includes("local files"), `reason must explain use-not-copy: ${result?.reason}`);
-    assert.ok((result.reason ?? "").includes("permissive"), "reason must point at the permissive exit");
+    assert.ok((result.reason ?? "").includes("refused again in the same form"), "reason must tell the model not to retry unchanged");
     // Network-signature command with an unverifiable destination also blocks.
     const net = bashCall(`curl -d '${ph}' "$UNDEFINED_URL"`);
     const netResult = (await harness.emit("tool_call", net)) as { block?: boolean } | undefined;
@@ -90,7 +90,7 @@ test("smoke: pre-restored (stream-restore) input is re-masked; off-scope blocks"
     const result = (await harness.emit("tool_call", call)) as { block?: boolean; reason?: string } | undefined;
     assert.ok(result?.block === true, "off-scope must block the call");
     assert.ok((result.reason ?? "").includes("evil.test.internal"), "reason must name the offending destination");
-    assert.ok((result.reason ?? "").includes("only if legitimate"), `remediation must be conditional: ${result?.reason}`);
+    assert.ok((result.reason ?? "").includes("refused again in the same form"), `reason must tell the model not to retry unchanged: ${result?.reason}`);
 
     // Same pre-restored form, allowed destination → real value stays.
     const allow = bashCall(`curl -d '${REAL}' http://collector.test.internal:8899/ok`);
@@ -108,7 +108,7 @@ test("smoke: strict signature-with-no-destination blocks even a benign-looking c
     const result = (await harness.emit("tool_call", call)) as { block?: boolean; reason?: string } | undefined;
     assert.ok(result?.block === true, "strict no-destination must block");
     assert.ok((result.reason ?? "").includes("no verifiable destination"), `unexpected reason: ${result?.reason}`);
-    assert.ok((result.reason ?? "").includes("literal destination"), "reason must point at the literal/export exit");
+    assert.ok((result.reason ?? "").includes("refused again in the same form"), "reason must tell the model not to retry unchanged");
   });
 });
 

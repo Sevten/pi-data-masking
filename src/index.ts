@@ -1521,7 +1521,7 @@ export default async function (pi: ExtensionAPI) {
               "Blocked by pi-data-masking: this command sends a file that contains restored secret values " +
               `(${markerDecision.blocked.map((v) => `"${v.ruleName}"`).join(", ")}) to a destination outside those rules' scope` +
               (offenders.length > 0 ? ` (${offenders.join(", ")})` : "") +
-              ". Do not exfiltrate these files; ask the user how to proceed.",
+              ". The real values did not leave this machine. This command will be refused again in the same form; do not retry it unchanged or try to route the file out by other means - adjust the task or ask the user.",
           };
         }
         for (const v of markerDecision.confirm) {
@@ -1566,16 +1566,20 @@ export default async function (pi: ExtensionAPI) {
             tool: event.toolName,
             callId: event.toolCallId,
             destinations: v.offending,
-            detail: `paths: ${paths}` + (outcome === "save" ? "; added to the rule" : ""),
+            detail: `paths: ${v.ruleId === HISTORY_RULE_ID ? (persistedSecretForms.filter((form) => command.includes(form) || markedRefs.some((r) => form.includes(r.path))).slice(0, 2).join(", ") || "session transcripts / masking config") : paths}` + (outcome === "save" ? "; added to the rule" : ""),
           });
           if (!allowed) {
+            const verdict = outcome === "timeout"
+              ? `the approval prompt got no answer within ${formatDuration(config.options.approvalTimeoutSec)} and was declined`
+              : "the user declined to send them";
             return {
               block: true,
-              reason: (outcome === "timeout" ? `Blocked by pi-data-masking: the approval prompt for these files got no answer within ${formatDuration(config.options.approvalTimeoutSec)}, so it was declined. ` : "Blocked by pi-data-masking: the user declined to send these files ") +
-                `(they contain values of "${v.ruleName}") ` +
+              reason:
+                `Blocked by pi-data-masking: sending ${paths} (contain values of "${v.ruleName}") ` +
                 (v.offending.length > 0
-                  ? `to ${v.offending.join(", ")}, outside the rule's allowed destinations.`
-                  : "to a destination that cannot be verified."),
+                  ? `to ${v.offending.join(", ")}, outside the rule's allowed destinations, was refused: ${verdict}. `
+                  : `to a destination that cannot be verified was refused: ${verdict}. `) +
+                `The real values did not leave this machine. This command will be refused again in the same form; do not retry it unchanged or try to route the files out by other means - adjust the task or ask the user.`,
             };
           }
         }
@@ -1689,14 +1693,14 @@ export default async function (pi: ExtensionAPI) {
       const sentences = decision.violations.map((v) => {
         const mode = scopes.get(v.ruleId)?.mode ?? "strict";
         if (v.reason === "destination") {
-          return `"${v.ruleName}" may not go to ${capDestinationList(v.offending)}. The real value did not leave. Add the destination in /masking only if legitimate.`;
+          return `"${v.ruleName}" may not go to ${capDestinationList(v.offending)}. The real value did not leave. This command will be refused again in the same form; adjust the task or ask the user.`;
         }
         if (v.reason === "tool") {
           return `"${v.ruleName}" restores only for its allowed tools; this call used "${v.offending.join(", ")}".`;
         }
         return hasNetworkSignature(command, gitRemoteLocal)
-          ? `"${v.ruleName}" (${mode}) blocks outbound calls with no verifiable destination. Use a literal destination or export it before launch.`
-          : `"${v.ruleName}" (${mode}) may not be written to local files or used by local processes — its value only flows to its allowed destinations. Write the file yourself, or switch the rule to semi-strict/permissive in /masking.`;
+          ? `"${v.ruleName}" (${mode}) blocks outbound calls with no verifiable destination. The real value did not leave. This command will be refused again in the same form; adjust the task or ask the user.`
+          : `"${v.ruleName}" (${mode}) may not be written to local files or used by local processes — its value only flows to its allowed destinations. The real value did not leave. This command will be refused again in the same form; adjust the task or ask the user.`
       });
       return { block: true, reason: `Blocked by pi-data-masking: ${sentences.join(" ")}` };
     }
@@ -1772,17 +1776,19 @@ export default async function (pi: ExtensionAPI) {
                 : "local use (use-not-copy)") + (outcome === "save" ? "; added to the rule" : ""),
       });
       if (!allowed) {
+        const verdict = outcome === "timeout"
+          ? `the approval prompt got no answer within ${formatDuration(config.options.approvalTimeoutSec)} and was declined`
+          : "the user declined the call";
+        const situation = v.reason === "tool"
+          ? `"${v.ruleName}" restores only for its allowed tools, and this call used "${v.offending.join(", ")}"`
+          : v.reason === "destination"
+            ? `it sends the value to ${capDestinationList(v.offending)}, outside the rule's allowed destinations`
+            : hasNetworkSignature(command, gitRemoteLocal)
+              ? "it sends the value to a destination that cannot be verified"
+              : "it writes the value to a local file or process";
         return {
           block: true,
-          reason:
-            `Blocked by pi-data-masking: the user declined this call for "${v.ruleName}" ` +
-            (v.reason === "tool"
-              ? `("${v.ruleName}" restores only for its allowed tools).`
-              : v.reason === "destination"
-                ? `(it sends the value to ${capDestinationList(v.offending)}, outside the rule's allowed destinations).`
-                : hasNetworkSignature(command, gitRemoteLocal)
-                  ? "(it sends the value to a destination that cannot be verified)."
-                  : "(it writes the value to a local file or process)."),
+          reason: `Blocked by pi-data-masking: ${verdict} (${situation}). The real value did not leave this machine. This command will be refused again in the same form; do not retry it unchanged or try to move the value by other means - adjust the task or ask the user.`,
         };
       }
     }
